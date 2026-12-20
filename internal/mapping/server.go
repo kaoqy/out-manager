@@ -141,6 +141,11 @@ func (l *mappingListener) serve(store *core.Store) {
 			log.Printf("mapping %s accept error: %v", l.mapping.ID, err)
 			return
 		}
+		// Mappings only accept internal (loopback / private) clients.
+		if !allowedRemote(conn.RemoteAddr()) {
+			_ = conn.Close()
+			continue
+		}
 		if !l.track(conn) {
 			_ = conn.Close()
 			continue
@@ -150,6 +155,20 @@ func (l *mappingListener) serve(store *core.Store) {
 			l.handle(store, conn)
 		}()
 	}
+}
+
+// allowedRemote reports whether a mapping listener may serve this peer:
+// loopback and private (LAN) addresses only.
+func allowedRemote(addr net.Addr) bool {
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
 }
 
 func (l *mappingListener) handle(store *core.Store, conn net.Conn) {

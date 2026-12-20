@@ -52,15 +52,31 @@ type Mapping struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// Client is an egress-agent instance that registered itself with the manager.
+type Client struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Address      string    `json:"address,omitempty"`
+	Arch         string    `json:"arch,omitempty"`
+	Mode         string    `json:"mode,omitempty"`
+	MappingID    string    `json:"mapping_id,omitempty"`
+	Version      string    `json:"version,omitempty"`
+	RegisteredAt time.Time `json:"registered_at"`
+	LastSeen     time.Time `json:"last_seen"`
+}
+
 type State struct {
-	AdminUser   string    `json:"admin_user"`
-	AdminSalt   string    `json:"admin_salt"`
-	AdminHash   string    `json:"admin_hash"`
-	AgentToken  string    `json:"agent_token"`
-	Nodes       []Node    `json:"nodes"`
-	Mappings    []Mapping `json:"mappings"`
-	NextNode    uint64    `json:"next_node"`
-	NextMapping uint64    `json:"next_mapping"`
+	AdminUser      string    `json:"admin_user"`
+	AdminSalt      string    `json:"admin_salt"`
+	AdminHash      string    `json:"admin_hash"`
+	AgentToken     string    `json:"agent_token"`
+	Nodes          []Node    `json:"nodes"`
+	Mappings       []Mapping `json:"mappings"`
+	Clients        []Client  `json:"clients"`
+	DefaultMapping string    `json:"default_mapping,omitempty"`
+	NextNode       uint64    `json:"next_node"`
+	NextMapping    uint64    `json:"next_mapping"`
+	NextClient     uint64    `json:"next_client"`
 }
 
 type Store struct {
@@ -83,6 +99,9 @@ func OpenStore(path, user, password string) (*Store, error) {
 		}
 		if s.data.Mappings == nil {
 			s.data.Mappings = []Mapping{}
+		}
+		if s.data.Clients == nil {
+			s.data.Clients = []Client{}
 		}
 		return s, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -109,6 +128,7 @@ func OpenStore(path, user, password string) (*Store, error) {
 		AgentToken: token,
 		Nodes:      []Node{},
 		Mappings:   []Mapping{},
+		Clients:    []Client{},
 	}
 	if err := s.saveLocked(); err != nil {
 		return nil, err
@@ -166,6 +186,7 @@ func (s *Store) Snapshot() State {
 	v := s.data
 	v.Nodes = append([]Node(nil), s.data.Nodes...)
 	v.Mappings = cloneMappings(s.data.Mappings)
+	v.Clients = append([]Client(nil), s.data.Clients...)
 	return v
 }
 
@@ -386,10 +407,82 @@ func (s *Store) DeleteMapping(id string) error {
 	for i := range s.data.Mappings {
 		if s.data.Mappings[i].ID == id {
 			s.data.Mappings = append(s.data.Mappings[:i], s.data.Mappings[i+1:]...)
+			if s.data.DefaultMapping == id {
+				s.data.DefaultMapping = ""
+			}
 			return s.saveLocked()
 		}
 	}
 	return errors.New("mapping not found")
+}
+
+// SetDefaultMapping marks a mapping as the default exit; "" clears the default.
+func (s *Store) SetDefaultMapping(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id != "" {
+		found := false
+		for _, m := range s.data.Mappings {
+			if m.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("mapping not found")
+		}
+	}
+	old := s.data.DefaultMapping
+	s.data.DefaultMapping = id
+	if err := s.saveLocked(); err != nil {
+		s.data.DefaultMapping = old
+		return err
+	}
+	return nil
+}
+
+// RegisterClient inserts or updates a client identified by its hostname.
+func (s *Store) RegisterClient(c Client) (Client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	if strings.TrimSpace(c.Name) == "" {
+		return Client{}, errors.New("client name is required")
+	}
+	for i := range s.data.Clients {
+		if s.data.Clients[i].Name == c.Name {
+			cur := &s.data.Clients[i]
+			cur.Address, cur.Arch, cur.Mode, cur.MappingID, cur.Version = c.Address, c.Arch, c.Mode, c.MappingID, c.Version
+			cur.LastSeen = now
+			if err := s.saveLocked(); err != nil {
+				return Client{}, err
+			}
+			return *cur, nil
+		}
+	}
+	s.data.NextClient++
+	c.ID = fmt.Sprintf("client-%d", s.data.NextClient)
+	c.RegisteredAt = now
+	c.LastSeen = now
+	s.data.Clients = append(s.data.Clients, c)
+	if err := s.saveLocked(); err != nil {
+		s.data.Clients = s.data.Clients[:len(s.data.Clients)-1]
+		s.data.NextClient--
+		return Client{}, err
+	}
+	return c, nil
+}
+
+func (s *Store) DeleteClient(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Clients {
+		if s.data.Clients[i].ID == id {
+			s.data.Clients = append(s.data.Clients[:i], s.data.Clients[i+1:]...)
+			return s.saveLocked()
+		}
+	}
+	return errors.New("client not found")
 }
 
 func (s *Store) SetAgentToken() (string, error) {
