@@ -26,11 +26,15 @@ import (
 //go:embed static/*
 var assets embed.FS
 
+const managerVersion = "0.1.1"
+
 type Server struct {
 	store         *core.Store
 	mappings      *mapping.Manager
 	publicURL     string
 	mappingHost   string
+	internalIP    string
+	port          string
 	agentPaths    map[string]string
 	mu            sync.Mutex
 	sessions      map[string]time.Time
@@ -38,17 +42,61 @@ type Server struct {
 }
 
 func New(store *core.Store) *Server {
+	internalIP := strings.Trim(strings.TrimSpace(os.Getenv("EGRESS_INTERNAL_IP")), "[]")
+	if internalIP == "" {
+		internalIP = detectInternalIP()
+	}
+	port := strings.TrimSpace(os.Getenv("EGRESS_PORT"))
+	if port == "" {
+		port = "8080"
+	}
 	s := &Server{
 		store:         store,
 		publicURL:     strings.TrimRight(os.Getenv("EGRESS_PUBLIC_URL"), "/"),
 		mappingHost:   strings.Trim(strings.TrimSpace(os.Getenv("EGRESS_MAPPING_HOST")), "[]"),
+		internalIP:    internalIP,
+		port:          port,
 		agentPaths:    map[string]string{"amd64": os.Getenv("EGRESS_AGENT_AMD64"), "arm64": os.Getenv("EGRESS_AGENT_ARM64")},
 		sessions:      make(map[string]time.Time),
 		loginAttempts: make(map[string][]time.Time),
 	}
-	s.mappings = mapping.NewManager(store, strings.Trim(strings.TrimSpace(os.Getenv("EGRESS_MAP_BIND")), "[]"))
+	bindHost := strings.Trim(strings.TrimSpace(os.Getenv("EGRESS_MAP_BIND")), "[]")
+	if bindHost == "" {
+		bindHost = internalIP // 映射端口默认只监听内网地址
+	}
+	s.mappings = mapping.NewManager(store, bindHost)
 	s.mappings.Sync()
 	return s
+}
+
+// detectInternalIP returns the first private IPv4 address of this host.
+func detectInternalIP() string {
+	ifaces, err := net.Interfaces()
+	if err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				ipnet, ok := a.(*net.IPNet)
+				if !ok {
+					continue
+				}
+				ip := ipnet.IP.To4()
+				if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+					continue
+				}
+				if ip.IsPrivate() {
+					return ip.String()
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Server) Close() { s.mappings.Close() }
@@ -56,7 +104,7 @@ func (s *Server) Close() { s.mappings.Close() }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "egress-manager"})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "egress-manager", "version": managerVersion})
 	})
 	mux.HandleFunc("/api/login", s.login)
 	mux.HandleFunc("/api/logout", s.logout)
@@ -65,6 +113,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/admin/nodes/test", s.admin(s.testNode))
 	mux.HandleFunc("/api/admin/mappings", s.admin(s.mappingsHandler))
 	mux.HandleFunc("/api/admin/token", s.admin(s.token))
+	mux.HandleFunc("/api/admin/clients", s.admin(s.clients))
+	mux.HandleFunc("/api/admin/mappings/default", s.admin(s.setDefaultMapping))
+	mux.HandleFunc("/api/client/register", s.registerClient)
 	mux.HandleFunc("/api/client/mappings", s.clientMappings)
 	mux.HandleFunc("/download/egress-agent-linux-amd64", s.downloadAgent("amd64"))
 	mux.HandleFunc("/download/egress-agent-linux-arm64", s.downloadAgent("arm64"))
@@ -221,11 +272,15 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"node_count":    len(d.Nodes),
-		"healthy_nodes": healthy,
-		"mapping_count": len(d.Mappings),
-		"nodes":         safeNodes(d.Nodes),
-		"mappings":      d.Mappings,
+		"node_count":      len(d.Nodes),
+		"healthy_nodes":   healthy,
+		"mapping_count":   len(d.Mappings),
+		"client_count":    len(d.Clients),
+		"nodes":           safeNodes(d.Nodes),
+		"mappings":        d.Mappings,
+		"clients":         append([]core.Client(nil), d.Clients...),
+		"default_mapping": d.DefaultMapping,
+		"version":         managerVersion,
 	})
 }
 
@@ -383,7 +438,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	} else {
 		token = s.store.Snapshot().AgentToken
 	}
-	base := s.expectedBase(r)
+	base := s.installBase(r)
 	insecure := !strings.HasPrefix(base, "https://")
 	if insecure && os.Getenv("EGRESS_ALLOW_INSECURE") != "1" {
 		writeJSON(w, http.StatusOK, map[string]string{
@@ -408,6 +463,9 @@ func (s *Server) mappingEndpointHost(r *http.Request) string {
 	if s.mappingHost != "" {
 		return s.mappingHost
 	}
+	if s.internalIP != "" {
+		return s.internalIP
+	}
 	if s.publicURL != "" {
 		if u, err := url.Parse(s.publicURL); err == nil && u.Hostname() != "" {
 			return u.Hostname()
@@ -429,9 +487,13 @@ func (s *Server) clientMappings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := s.mappingEndpointHost(r)
-	items := s.store.ClientMappings()
+	snap := s.store.Snapshot()
+	items := snap.Mappings
 	safe := make([]map[string]any, 0, len(items))
 	for _, m := range items {
+		if !m.Enabled {
+			continue
+		}
 		count := 0
 		if nodes, err := s.store.NodesForMapping(m.ID); err == nil {
 			count = len(nodes)
@@ -439,6 +501,7 @@ func (s *Server) clientMappings(w http.ResponseWriter, r *http.Request) {
 		safe = append(safe, map[string]any{
 			"id": m.ID, "name": m.Name, "host": host, "port": m.Port,
 			"username": m.Username, "password": m.Password, "node_count": count,
+			"default": m.ID == snap.DefaultMapping,
 		})
 	}
 	writeJSON(w, http.StatusOK, safe)
@@ -534,11 +597,27 @@ func (s *Server) expectedBase(r *http.Request) string {
 	if s.publicURL != "" {
 		return s.publicURL
 	}
+	return s.requestBase(r)
+}
+
+func (s *Server) requestBase(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
+}
+
+// installBase is the base URL handed to clients: configured public URL,
+// otherwise the auto-detected LAN address (http://<internal-ip>:<port>).
+func (s *Server) installBase(r *http.Request) string {
+	if s.publicURL != "" {
+		return s.publicURL
+	}
+	if s.internalIP != "" {
+		return "http://" + net.JoinHostPort(s.internalIP, s.port)
+	}
+	return s.requestBase(r)
 }
 
 func (s *Server) sameOrigin(r *http.Request) bool {
@@ -550,14 +629,99 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 	if err != nil || o.Host == "" {
 		return false
 	}
-	base, err := url.Parse(s.expectedBase(r))
-	if err != nil || base.Host == "" {
-		return false
+	candidates := []string{s.expectedBase(r), s.installBase(r), s.requestBase(r)}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		base, err := url.Parse(c)
+		if err != nil || base.Host == "" {
+			continue
+		}
+		if strings.EqualFold(o.Scheme, base.Scheme) && canonicalAuthority(o.Host, o.Scheme) == canonicalAuthority(base.Host, base.Scheme) {
+			return true
+		}
 	}
-	if !strings.EqualFold(o.Scheme, base.Scheme) {
-		return false
+	return false
+}
+
+func (s *Server) registerClient(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
-	return canonicalAuthority(o.Host, o.Scheme) == canonicalAuthority(base.Host, base.Scheme)
+	if !s.authorizedAgent(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var in struct {
+		Name      string `json:"name"`
+		Arch      string `json:"arch"`
+		Mode      string `json:"mode"`
+		MappingID string `json:"mapping_id"`
+		Version   string `json:"version"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" || len(in.Name) > 128 {
+		http.Error(w, "name is required (max 128 characters)", http.StatusBadRequest)
+		return
+	}
+	addr, _, splitErr := net.SplitHostPort(r.RemoteAddr)
+	if splitErr != nil {
+		addr = r.RemoteAddr
+	}
+	c, err := s.store.RegisterClient(core.Client{
+		Name: in.Name, Address: addr, Arch: in.Arch, Mode: in.Mode,
+		MappingID: in.MappingID, Version: in.Version,
+	})
+	if err != nil {
+		http.Error(w, "could not register client", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "client": c})
+}
+
+func (s *Server) clients(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, s.store.Snapshot().Clients)
+	case http.MethodDelete:
+		id := r.URL.Query().Get("id")
+		if id == "" {
+			http.Error(w, "id required", http.StatusBadRequest)
+			return
+		}
+		if err := s.store.DeleteClient(id); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) setDefaultMapping(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	if err := s.store.SetDefaultMapping(in.ID); err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "default_mapping": in.ID})
 }
 
 // canonicalAuthority normalizes case and strips default ports so a base URL
