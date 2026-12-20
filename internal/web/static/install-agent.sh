@@ -70,7 +70,7 @@ chmod 0755 "$TMP/egress-agent"
 # Stop an existing service before replacing its executable (avoids ETXTBSY)
 # and let it remove its nftables rules cleanly via ExecStopPost.
 systemctl stop egress-agent.service 2>/dev/null || true
-install -d -m 0750 /usr/local/lib/egress-agent "$CONFIG_DIR"
+install -d -m 0750 /usr/local/lib/egress-agent "$CONFIG_DIR" /var/lib/egress-agent
 install -m 0755 "$TMP/egress-agent" "$BIN_PATH"
 
 if [[ -e "$CONFIG_PATH" && -z "$SELECT_ID" ]]; then
@@ -98,7 +98,7 @@ RestartSec=3s
 LimitNOFILE=65536
 User=root
 ProtectSystem=strict
-ReadWritePaths=$CONFIG_DIR
+ReadWritePaths=$CONFIG_DIR /var/lib/egress-agent
 ProtectHome=true
 PrivateTmp=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
@@ -115,11 +115,29 @@ if ! systemctl enable --now egress-agent.service; then
   exit 1
 fi
 
+cat >/usr/local/bin/ck <<'CK'
+#!/usr/bin/env bash
+set -euo pipefail
+BIN=/usr/local/lib/egress-agent/egress-agent
+CFG=/etc/egress-agent/config.json
+cmd="${1:-menu}"
+case "$cmd" in
+  menu) exec "$BIN" --config "$CFG" --menu ;;
+  list|ls) shift; exec "$BIN" --config "$CFG" --list "$@" ;;
+  use|switch) shift; [[ $# -ge 1 ]] || { echo "用法: ck use <出口ID|名称|default>"; exit 1; }; exec "$BIN" --config "$CFG" --use "$1" ;;
+  rollback|reset) exec "$BIN" --config "$CFG" --rollback ;;
+  status|st) exec "$BIN" --config "$CFG" --status ;;
+  *) echo "用法: ck（交互菜单）| ck list | ck use <出口ID|名称|default> | ck rollback | ck status"; exit 1 ;;
+esac
+CK
+chmod 0755 /usr/local/bin/ck
+
 cat <<'DONE'
 客户端已安装并启动。
-检查状态：systemctl status egress-agent
+查看状态：ck status
+切换出口：ck（交互菜单，输入数字选择；0 为回滚直连）
+快捷命令：ck list | ck use <出口ID|名称|default> | ck rollback
 查看日志：journalctl -u egress-agent -f
-切换映射：systemctl stop egress-agent && /usr/local/lib/egress-agent/egress-agent --config /etc/egress-agent/config.json --configure-only && systemctl start egress-agent
 DONE
 if [[ "$MODE" == "transparent" ]]; then
   cat <<'DONE'
