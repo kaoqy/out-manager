@@ -6,7 +6,7 @@
 #   sudo bash <(curl -fsSL https://raw.githubusercontent.com/kaoqy/out-manager/main/install.sh)
 #
 # 脚本从 GitHub 仓库读取 install-server.sh 与 SHA256SUMS，
-# 预编译二进制默认从 GitHub Release（v0.1.0）下载。
+# 预编译二进制默认从 GitHub Release（v0.1.1）下载。
 #
 # 可选环境变量（设置了就跳过对应提问）：
 #   EGRESS_PORT=8080
@@ -14,11 +14,11 @@
 #   EGRESS_ADMIN_PASSWORD=至少12位
 #   EGRESS_PUBLIC_URL=https://egress.example.com
 #   EGRESS_REPO_RAW=https://raw.githubusercontent.com/kaoqy/out-manager/main
-#   EGRESS_BIN_BASE=https://github.com/kaoqy/out-manager/releases/download/v0.1.0
+#   EGRESS_BIN_BASE=https://github.com/kaoqy/out-manager/releases/download/v0.1.1
 set -Eeuo pipefail
 
 REPO_RAW="${EGRESS_REPO_RAW:-https://raw.githubusercontent.com/kaoqy/out-manager/main}"
-BIN_BASE="${EGRESS_BIN_BASE:-https://github.com/kaoqy/out-manager/releases/download/v0.1.0}"
+BIN_BASE="${EGRESS_BIN_BASE:-https://github.com/kaoqy/out-manager/releases/download/v0.1.1}"
 die() { echo "错误：$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "请使用 sudo 或 root 运行"
