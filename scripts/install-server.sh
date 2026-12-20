@@ -36,19 +36,6 @@ else
   (( ${#ADMIN_PASSWORD} >= 12 )) || die "密码至少 12 位"
 fi
 
-PUBLIC_URL="${EGRESS_PUBLIC_URL:-}"
-if [[ -z "$PUBLIC_URL" ]]; then read -r -p "客户端可访问的服务端 URL（如 https://egress.example.com）: " PUBLIC_URL; fi
-PUBLIC_URL="${PUBLIC_URL%/}"
-# 字符类里不能转义 [ 和 ]（bash 5.2 会把 \[ 当字面反斜杠，导致永远匹配失败）。
-[[ "$PUBLIC_URL" =~ ^https?://[][A-Za-z0-9._:-]+$ ]] || die "URL 只能包含协议、主机和可选端口（例如 https://egress.example.com），不能带路径、查询或特殊字符"
-if [[ "$PUBLIC_URL" == https://* ]]; then
-  LISTEN_ADDR="127.0.0.1:$PORT"
-  echo "HTTPS 模式：面板仅监听 127.0.0.1:$PORT；请在本机配置 HTTPS 反向代理，把 ${PUBLIC_URL} 转发到 http://127.0.0.1:${PORT}。"
-else
-  LISTEN_ADDR="0.0.0.0:$PORT"
-  echo "警告：使用明文 HTTP 且面板监听所有网卡。仅建议测试环境使用；生产请改用 HTTPS。" >&2
-fi
-
 # Stop an existing service before replacing its executable (avoids ETXTBSY).
 systemctl stop egress-manager.service 2>/dev/null || true
 install -d -m 0750 /opt/egress-manager /opt/egress-manager/bin "$DATA_DIR"
@@ -57,10 +44,6 @@ for arch in amd64 arm64; do
   install -m 0755 "$DIST/egress-agent-linux-$arch" "/opt/egress-manager/egress-agent-linux-$arch"
 done
 
-INSECURE_ENV=""
-if [[ "$PUBLIC_URL" == http://* ]]; then
-  INSECURE_ENV="Environment=EGRESS_ALLOW_INSECURE=1"
-fi
 cat >/etc/systemd/system/egress-manager.service <<UNIT
 [Unit]
 Description=Egress Manager Control Plane
@@ -70,9 +53,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=EGRESS_PORT=$PORT
-Environment=EGRESS_LISTEN=$LISTEN_ADDR
-Environment="EGRESS_PUBLIC_URL=$PUBLIC_URL"
-${INSECURE_ENV}
+Environment=EGRESS_LISTEN=0.0.0.0:$PORT
+Environment=EGRESS_ALLOW_INSECURE=1
 Environment=EGRESS_DATA=$STATE_PATH
 Environment=EGRESS_ADMIN_USER=$ADMIN_USER
 EnvironmentFile=-$ENV_FILE
@@ -101,11 +83,11 @@ unset ADMIN_PASSWORD ADMIN_PASSWORD2
 systemctl daemon-reload
 systemctl enable --now egress-manager.service
 cat <<DONE
-服务端已安装并启动。
-管理面板：${PUBLIC_URL}
+服务端已安装并启动（HTTP 模式）。
+管理面板：http://<服务器IP>:${PORT}
+登录后首页会直接给出内网地址的一键安装命令（内网 IP 由面板自动识别）。
 服务状态：systemctl status egress-manager
-监听地址：${LISTEN_ADDR}（HTTPS 模式默认仅回环，需本机反代终止 TLS 后访问；如反代在其它主机，请调整 unit 中的 EGRESS_LISTEN 并限制防火墙）
 查看日志：journalctl -u egress-manager -f
 数据文件：${STATE_PATH}（包含上游代理凭据、映射密码，请安全备份）
-出口映射端口范围默认 1024-65535；映射监听所有网卡并启用认证，请用防火墙仅允许小鸡/管理网段访问映射端口。
+映射端口只在内网地址监听，并拒绝非内网来源的连接。
 DONE

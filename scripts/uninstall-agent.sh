@@ -6,7 +6,7 @@ systemctl disable --now egress-agent.service 2>/dev/null || true
 if [[ -x /usr/local/lib/egress-agent/egress-agent ]]; then
   /usr/local/lib/egress-agent/egress-agent --cleanup 2>/dev/null || true
 fi
-rm -f /etc/systemd/system/egress-agent.service /etc/egress-agent/config.json
+rm -f /etc/systemd/system/egress-agent.service /etc/egress-agent/config.json /usr/local/bin/ck
 rm -f /usr/local/lib/egress-agent/egress-agent
 rmdir /etc/egress-agent /usr/local/lib/egress-agent 2>/dev/null || true
 systemctl daemon-reload
