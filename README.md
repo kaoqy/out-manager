@@ -11,11 +11,11 @@ sudo bash <(curl -fsSL https://raw.githubusercontent.com/kaoqy/out-manager/main/
 
 | 总览：一键安装命令 | 上游节点 |
 | --- | --- |
-| ![总览](https://raw.githubusercontent.com/kaoqy/out-manager/main/docs/screenshots/overview.svg) | ![上游节点](https://raw.githubusercontent.com/kaoqy/out-manager/main/docs/screenshots/nodes.svg) |
+| ![总览](https://r2.kaoqy.me/egress/screenshots/overview.jpg) | ![上游节点](https://r2.kaoqy.me/egress/screenshots/nodes.jpg) |
 
 | 出口映射（含默认出口） | 客户端 |
 | --- | --- |
-| ![出口映射](https://raw.githubusercontent.com/kaoqy/out-manager/main/docs/screenshots/mappings.svg) | ![客户端](https://raw.githubusercontent.com/kaoqy/out-manager/main/docs/screenshots/clients.svg) |
+| ![出口映射](https://r2.kaoqy.me/egress/screenshots/mappings.jpg) | ![客户端](https://r2.kaoqy.me/egress/screenshots/clients.jpg) |
 
 ## v0.1.1 更新
 
