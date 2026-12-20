@@ -111,7 +111,7 @@ func TestSOCKS5MappingRejectsWrongPassword(t *testing.T) {
 	if _, err := io.ReadFull(client, method); err != nil || !bytes.Equal(method, []byte{5, 2}) {
 		t.Fatalf("method=%v err=%v", method, err)
 	}
-	_, _ = client.Write([]byte{1, 5, 'e', 'g', 'r', 'e', 's', 's', 7, 'w', 'r', 'o', 'n', 'g', 'p', 'w'})
+	_, _ = client.Write([]byte{1, 6, 'e', 'g', 'r', 'e', 's', 's', 7, 'w', 'r', 'o', 'n', 'g', 'p', 'w'})
 	auth := make([]byte, 2)
 	if _, err := io.ReadFull(client, auth); err != nil {
 		t.Fatal(err)

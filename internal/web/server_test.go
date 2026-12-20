@@ -28,6 +28,7 @@ func newTestServer(t *testing.T) (*Server, *core.Store) {
 		t.Fatal(err)
 	}
 	s := New(store)
+	s.internalIP = ""
 	t.Cleanup(s.Close)
 	return s, store
 }
