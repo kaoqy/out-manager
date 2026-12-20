@@ -1,0 +1,26 @@
+services:
+  egress-manager:
+    build: .
+    image: egress-manager:local
+    restart: unless-stopped
+    # Host networking lets each mapping listen directly on the host's chosen port.
+    network_mode: host
+    environment:
+      EGRESS_PORT: "8080"
+      EGRESS_LISTEN: "127.0.0.1:8080"
+      EGRESS_PUBLIC_URL: "${EGRESS_PUBLIC_URL:?set the HTTPS URL clients use to reach the panel}"
+      EGRESS_MAPPING_HOST: "${EGRESS_MAPPING_HOST:-}"
+      EGRESS_ADMIN_USER: "${EGRESS_ADMIN_USER:?set admin user}"
+      EGRESS_ADMIN_PASSWORD_B64: "${EGRESS_ADMIN_PASSWORD_B64:?base64-encode the admin password}"
+      EGRESS_DATA: /var/lib/egress-manager/state.json
+    volumes:
+      - egress-data:/var/lib/egress-manager
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  egress-data:
